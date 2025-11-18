@@ -1,0 +1,336 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flux Balls, autospawn</title>
+<style>
+:root{
+  --bg-1: linear-gradient(120deg,#071428 10%,#0b2740 60%);
+  --accent: #1e90ff;
+}
+html,body{
+  height:100%;
+  margin:0;
+  font-family:system-ui,Segoe UI,Roboto,Arial;
+  background:var(--bg-1);
+  overflow:hidden;
+  cursor:crosshair;
+}
+#ui{
+  position:fixed;
+  left:14px;
+  top:14px;
+  z-index:60;
+  display:flex;
+  gap:8px;
+  align-items:center;
+  user-select:none;
+  pointer-events:auto;
+}
+.btn{
+  background:transparent;
+  border:1px solid rgba(255,255,255,0.08);
+  color:#dfefff;
+  padding:8px 12px;
+  border-radius:12px;
+  backdrop-filter:blur(8px);
+  transition:transform .12s ease,box-shadow .12s ease;
+  font-size:13px;
+  display:inline-flex;
+  gap:8px;
+  align-items:center;
+}
+.btn:active{transform:translateY(1px)}
+.input{
+  background:rgba(255,255,255,0.03);
+  border:1px solid rgba(255,255,255,0.06);
+  color:#dfefff;
+  padding:6px 8px;
+  border-radius:8px;
+  font-size:13px;
+  width:110px;
+  outline:none;
+}
+.input:focus{box-shadow:0 6px 20px rgba(30,144,255,0.08);border-color:rgba(30,144,255,0.25)}
+.hint{color:rgba(255,255,255,0.65);font-size:13px;margin-left:8px}
+.canvas-wrap{position:absolute;inset:0;z-index:1;pointer-events:auto}
+canvas{display:block;width:100vw;height:100vh;touch-action:none}
+.info{
+  position:fixed;
+  right:14px;
+  top:14px;
+  color:rgba(255,255,255,0.85);
+  font-size:13px;
+  padding:8px 12px;
+  border-radius:10px;
+  background:linear-gradient(180deg,rgba(0,0,0,0.12),rgba(255,255,255,0.02));
+  border:1px solid rgba(255,255,255,0.04);
+  backdrop-filter:blur(6px);
+  z-index:60;
+}
+.small{font-size:12px;color:rgba(255,255,255,0.6)}
+footer{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;color:rgba(255,255,255,0.18);font-size:12px;z-index:60}
+</style>
+</head>
+<body>
+<div id="ui">
+  <button class="btn" id="autoBtn">autospawn off</button>
+  <input id="intervalInput" class="input" type="number" min="20" step="10" value="400" aria-label="autospawn interval ms">
+  <button class="btn" id="maxBallsBtn">max balls on</button>
+  <input id="maxBallsInput" class="input" type="number" min="0" step="10" value="300" aria-label="max balls">
+  <button class="btn" id="frictionBtn">friction on</button>
+  <input id="frictionInput" class="input" type="number" min="0" max="1" step="0.001" value="0.995" aria-label="friction">
+  <button class="btn" id="clearBtn">clear balls</button>
+  <div class="hint">left click and drag to spawn or throw</div>
+</div>
+<div class="info" id="stats">balls 0 <div class="small" id="fps">fps 0</div></div>
+<div class="canvas-wrap"><canvas id="c" tabindex="0"></canvas></div>
+<footer>flux balls</footer>
+<script>
+const canvas=document.getElementById('c')
+const ctx=canvas.getContext('2d',{alpha:false})
+let w=innerWidth,h=innerHeight,ratio=devicePixelRatio||1
+function resize(){ratio=devicePixelRatio||1;w=innerWidth;h=innerHeight;canvas.width=Math.floor(w*ratio);canvas.height=Math.floor(h*ratio);canvas.style.width=w+'px';canvas.style.height=h+'px';ctx.setTransform(ratio,0,0,ratio,0,0)}
+addEventListener('resize',resize)
+resize()
+
+const balls=[]
+let autoEnabled=false
+let maxBallsEnabled=true
+let frictionEnabled=true
+let spawnTimer=null
+let spawnInterval=400
+let maxBalls=parseInt(document.getElementById('maxBallsInput').value,10)||300
+let dragFriction=parseFloat(document.getElementById('frictionInput').value)||0.995
+const restitution=0.86
+let lastPointerId=null
+
+document.getElementById('autoBtn').addEventListener('click',()=>{
+  autoEnabled=!autoEnabled
+  document.getElementById('autoBtn').textContent=autoEnabled?'autospawn on':'autospawn off'
+  if(autoEnabled) startAuto()
+  else stopAuto()
+})
+
+document.getElementById('maxBallsBtn').addEventListener('click',()=>{
+  maxBallsEnabled=!maxBallsEnabled
+  document.getElementById('maxBallsBtn').textContent=maxBallsEnabled?'max balls on':'max balls off'
+})
+
+document.getElementById('frictionBtn').addEventListener('click',()=>{
+  frictionEnabled=!frictionEnabled
+  document.getElementById('frictionBtn').textContent=frictionEnabled?'friction on':'friction off'
+})
+
+const intervalInput=document.getElementById('intervalInput')
+intervalInput.addEventListener('input',e=>{
+  const v=parseInt(e.target.value,10)
+  if(!Number.isNaN(v) && v>=20){spawnInterval=v; if(autoEnabled) restartAuto()}
+})
+intervalInput.addEventListener('keydown',e=>e.stopPropagation())
+
+const maxBallsInput=document.getElementById('maxBallsInput')
+maxBallsInput.addEventListener('input',e=>{
+  const v=parseInt(e.target.value,10)
+  if(!Number.isNaN(v) && v>=0) maxBalls=v
+})
+maxBallsInput.addEventListener('keydown',e=>e.stopPropagation())
+
+const frictionInput=document.getElementById('frictionInput')
+frictionInput.addEventListener('input',e=>{
+  const v=parseFloat(e.target.value)
+  if(!Number.isNaN(v) && v>=0 && v<=1) dragFriction=v
+})
+frictionInput.addEventListener('keydown',e=>e.stopPropagation())
+
+document.getElementById('clearBtn').addEventListener('click',()=>{balls.length=0;statsUpdate()})
+
+function startAuto(){
+  stopAuto()
+  spawnTimer=setInterval(()=>{
+    if(maxBallsEnabled && balls.length>=maxBalls) return
+    const x = Math.random()*w
+    const y = Math.random()*h*0.6 + h*0.2
+    const speed = Math.random()*3 + 0.8
+    const angle = Math.random()*Math.PI*2
+    spawnBall(x,y,{x:Math.cos(angle)*speed,y:Math.sin(angle)*speed})
+  },spawnInterval)
+}
+
+function stopAuto(){if(spawnTimer){clearInterval(spawnTimer);spawnTimer=null}}
+function restartAuto(){stopAuto();startAuto()}
+
+function rand(min,max){return min+Math.random()*(max-min)}
+function randHue(){return Math.floor(Math.random()*360)}
+
+class Ball{
+  constructor(x,y,r,hue){
+    this.x=x;this.y=y;this.vx=0;this.vy=0;this.r=r||rand(12,36);this.hue=hue||randHue();this.mass=this.r*this.r*0.01
+  }
+  apply(dt){
+    if(frictionEnabled) { this.vx*=Math.pow(dragFriction,dt*60); this.vy*=Math.pow(dragFriction,dt*60) }
+    this.x+=this.vx*dt*60
+    this.y+=this.vy*dt*60
+  }
+  draw(){
+    const g=ctx.createRadialGradient(this.x-this.r*0.3,this.y-this.r*0.3,1,this.x,this.y,this.r)
+    g.addColorStop(0,'rgba(255,255,255,0.9)')
+    g.addColorStop(0.06,'rgba(255,255,255,0.35)')
+    g.addColorStop(0.2,`hsla(${this.hue},75%,62%,1)`)
+    g.addColorStop(1,`hsla(${this.hue},60%,30%,0.95)`)
+    ctx.beginPath()
+    ctx.fillStyle=g
+    ctx.arc(this.x,this.y,this.r,0,Math.PI*2)
+    ctx.fill()
+    ctx.beginPath()
+    ctx.strokeStyle='rgba(0,0,0,0.12)'
+    ctx.lineWidth=1
+    ctx.arc(this.x,this.y,this.r,0,Math.PI*2)
+    ctx.stroke()
+  }
+}
+
+function spawnBall(x,y,vel){
+  if(maxBallsEnabled && balls.length>=maxBalls) return null
+  const b=new Ball(x,y,rand(14,40),randHue())
+  if(vel){b.vx=vel.x;b.vy=vel.y}
+  balls.push(b)
+  statsUpdate()
+  return b
+}
+
+function integrate(dt){ for(let i=0;i<balls.length;i++) balls[i].apply(dt); resolveCollisions(); boundsCheck() }
+
+function boundsCheck(){
+  for(let b of balls){
+    if(b.x-b.r<0){b.x=b.r; b.vx=-b.vx*restitution}
+    if(b.x+b.r>w){b.x=w-b.r; b.vx=-b.vx*restitution}
+    if(b.y-b.r<0){b.y=b.r; b.vy=-b.vy*restitution}
+    if(b.y+b.r>h){b.y=h-b.r; b.vy=-b.vy*restitution; if(Math.abs(b.vy)<0.5) b.vy=0}
+  }
+}
+
+function resolveCollisions(){
+  for(let i=0;i<balls.length;i++){
+    for(let j=i+1;j<balls.length;j++){
+      const a=balls[i], b=balls[j]
+      const dx=b.x-a.x, dy=b.y-a.y
+      const dist=Math.hypot(dx,dy)
+      const minDist=a.r+b.r
+      if(dist<minDist && dist>0){
+        const overlap=minDist-dist
+        const nx=dx/dist, ny=dy/dist
+        const totalMass=a.mass+b.mass
+        const amove = overlap*(b.mass/totalMass)
+        const bmove = overlap*(a.mass/totalMass)
+        a.x -= nx*amove
+        a.y -= ny*amove
+        b.x += nx*bmove
+        b.y += ny*bmove
+        const relVx=b.vx-a.vx, relVy=b.vy-a.vy
+        const relVelAlongNormal=relVx*nx+relVy*ny
+        if(relVelAlongNormal>0) continue
+        const e=restitution
+        const jImpulse=-(1+e)*relVelAlongNormal/(1/a.mass+1/b.mass)
+        const ix=jImpulse*nx, iy=jImpulse*ny
+        a.vx -= ix/a.mass
+        a.vy -= iy/a.mass
+        b.vx += ix/b.mass
+        b.vy += iy/b.mass
+      } else if(dist===0){
+        const angle=Math.random()*Math.PI*2
+        a.x+=Math.cos(angle)*0.5
+        a.y+=Math.sin(angle)*0.5
+      }
+    }
+  }
+}
+
+let lastTime=performance.now(), fpsCounter=0, fpsLast=performance.now(), fps=0
+function frame(now){
+  const dt=Math.min(0.04,(now-lastTime)/1000)
+  lastTime=now
+  integrate(dt)
+  render()
+  fpsCounter++
+  if(now-fpsLast>500){
+    fps=Math.round(fpsCounter*1000/(now-fpsLast))
+    fpsLast=now
+    fpsCounter=0
+    document.getElementById('fps').textContent='fps '+fps
+  }
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+
+function render(){
+  ctx.clearRect(0,0,w,h)
+  for(let i=0;i<balls.length;i++) balls[i].draw()
+}
+
+let isDown=false, dragStart=null, dragBall=null, mouse={x:0,y:0}
+canvas.addEventListener('pointerdown',e=>{
+  if(e.target.closest && e.target.closest('#ui')) return
+  e.preventDefault()
+  isDown=true
+  lastPointerId=e.pointerId
+  canvas.setPointerCapture(e.pointerId)
+  mouse.x=e.clientX; mouse.y=e.clientY
+  dragStart={x:e.clientX,y:e.clientY}
+  dragBall=findBallAt(e.clientX,e.clientY)
+  if(dragBall){dragBall.vx=0; dragBall.vy=0}
+})
+canvas.addEventListener('pointermove',e=>{
+  if(e.pointerId!==lastPointerId && lastPointerId!==null) return
+  mouse.x=e.clientX; mouse.y=e.clientY
+  if(isDown && dragBall){
+    dragBall.x=mouse.x; dragBall.y=mouse.y
+  }
+})
+canvas.addEventListener('pointerup',e=>{
+  if(e.pointerId!==lastPointerId && lastPointerId!==null) return
+  isDown=false
+  lastPointerId=null
+  try{canvas.releasePointerCapture(e.pointerId)}catch{}
+  const dx=(e.clientX-(dragStart?dragStart.x:e.clientX))
+  const dy=(e.clientY-(dragStart?dragStart.y:e.clientY))
+  const len=Math.hypot(dx,dy)
+  const speedScale=0.28
+  if(dragBall){ dragBall.vx=dx*speedScale; dragBall.vy=dy*speedScale; dragBall=null }
+  else {
+    if(len<6) spawnBall(e.clientX,e.clientY)
+    else spawnBall(dragStart.x,dragStart.y,{x:dx*speedScale,y:dy*speedScale})
+  }
+  dragStart=null
+  statsUpdate()
+})
+
+function findBallAt(x,y){
+  for(let i=balls.length-1;i>=0;i--){
+    const b=balls[i]
+    const dx=b.x-x, dy=b.y-y
+    if(dx*dx+dy*dy<=b.r*b.r) return b
+  }
+  return null
+}
+
+canvas.addEventListener('dblclick',e=>{
+  if(e.target.closest && e.target.closest('#ui')) return
+  const b=findBallAt(e.clientX,e.clientY)
+  if(b){
+    const i=balls.indexOf(b)
+    if(i>=0) balls.splice(i,1)
+    statsUpdate()
+  } else {
+    for(let i=0;i<6;i++) spawnBall(e.clientX+rand(-30,30),e.clientY+rand(-30,30))
+    statsUpdate()
+  }
+})
+
+let statsEl=document.getElementById('stats')
+function statsUpdate(){ statsEl.childNodes[0].nodeValue='balls '+balls.length+' ' }
+statsUpdate()
+</script>
+</body>
+</html>
